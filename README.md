@@ -13,7 +13,7 @@ This is the MKME Media fork of [RadioFoundry](https://github.com/RadioFoundry/Ra
 
 Save the radio's APRS callsign/SSID or DMR ID against a person in **Team** once. XTOC and XCOM use that transmitted identity to match incoming reports to the person and their team/squad. Shared roster exports and backups carry the assignments with them.
 
-Use an XTOC or XCOM build that includes X Suite Radio support. Open **Digi Modes → APRS → X Suite Radio** in XTOC. In XCOM, open the APRS **Bridge connection** choices and select **X Suite radio · programming cable**. The installed application discovers the radio, manages its connection, saves its reporting settings and supplies firmware backup, installation and recovery controls. The [illustrated operator guide](docs/xsuite/operator-guide.md) walks through the complete workflow; keep its [printable PDF](docs/xsuite/dm32-xsuite-radio-guide.pdf) with your field kit.
+Use an XTOC or XCOM build that includes X Suite Radio support. Open **Radios → DM32 Programming** for the programming-cable connection, firmware backup, installation and recovery controls, and bundled offline **Codeplug Editor**. Edit the radio identity, channels, zones, contacts and DMR ID database, save local working files, then write and verify the codeplug. The application returns the programming cable to its saved data connection after each transfer; open **Digi Modes → APRS → Bridge connection** for received data and decoded packets. The [illustrated operator guide](docs/xsuite/operator-guide.md) walks through the complete workflow; keep its [printable PDF](docs/xsuite/dm32-xsuite-radio-guide.pdf) with your field kit.
 
 <p>
 <img src="docs/xsuite/images/dm32-menu.png" width="220" alt="DM-32UV X Suite field-report menu running in the firmware simulator">
@@ -30,7 +30,7 @@ XTOC and XCOM retain their existing packet encoders and composers. Choose a save
 
 | Start here | What it covers |
 | --- | --- |
-| [Operator guide](docs/xsuite/operator-guide.md) · [PDF](docs/xsuite/dm32-xsuite-radio-guide.pdf) | Team identities, backup/install/recovery, automatic reports, SOS and two-way sends |
+| [Operator guide](docs/xsuite/operator-guide.md) · [PDF](docs/xsuite/dm32-xsuite-radio-guide.pdf) | Backup/install/recovery, offline codeplug editing, Team identities, automatic reports, SOS and two-way sends |
 | [Build from source](docs/xsuite/building.md) | Standalone DM-32UV firmware build, local tests and the separate canonical application check |
 | [Pull RadioFoundry updates](docs/xsuite/upstream.md) | Clone layout, origin/upstream remotes, ordinary merges and release checks |
 | [Technical integration](XSUITE.md) | Cable protocol, packet identity, settings and source layout |
