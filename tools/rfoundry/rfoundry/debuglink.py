@@ -215,7 +215,7 @@ class Link:
             self.s = UdpSerial(port[4:])
         else:
             import serial
-            self.s = serial.Serial(port, 115200, timeout=0.05)
+            self.s = serial.Serial(port, 115200, timeout=0.05, write_timeout=5)
             try:    # an FTDI cable passes received bytes on after 1 ms, not 16 (Linux only)
                 self.s.set_low_latency_mode(True)
             except (AttributeError, NotImplementedError, OSError, ValueError):

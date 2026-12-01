@@ -1730,7 +1730,7 @@ class Radio:
         for w in range(start // SECTOR * SECTOR, end, WINDOW * SECTOR):
             yield w, min(WINDOW, (end - w + SECTOR - 1) // SECTOR)
 
-    def dump(self, out, mem, start, end, progress=None, compress=True):
+    def dump(self, out, mem, start, end, progress=None, compress=True, verification_progress=None):
         """The radio reads each sector, CRCs it and sends it blank (a flag), LZ4-compressed or raw; every sector must
         match the radio's CRC-32. A sector that doesn't is asked for again, uncompressed from the second try. A record
         carries no address, so one left over from a stream cut short could pass for another sector: at the end every
@@ -1787,7 +1787,7 @@ class Radio:
                     self.log("0x%X: %s, resuming here (%d of %d)" % (sa, e, fails, self.retries))
                 want = compress and fails < 2       # a second failure at the same sector: ask for it uncompressed
         for attempt in range(self.retries + 1):
-            bad = self.verify(mem, bytes(full), lo, ecc)
+            bad = self.verify(mem, bytes(full), lo, ecc, progress=verification_progress)
             if not bad:
                 break
             if attempt == self.retries:
@@ -1857,7 +1857,7 @@ class Radio:
         out.seek(a - start)
         out.write(sec[a - sa:b - sa])
 
-    def verify(self, mem, data, start=0, ecc=None):
+    def verify(self, mem, data, start=0, ecc=None, progress=None):
         """Sector addresses where the flash differs from `data` (a multiple of 4096 bytes at a 4096 boundary), by
         comparing CRC-32s: no flash data crosses the cable. ecc: a NAND's sectors whose ECC fails (dump), which have no
         CRC of the radio's: a window holding one is summed sector by sector without them, and a sector that fails its
@@ -1868,6 +1868,8 @@ class Radio:
         ecc = set() if ecc is None and mem == "nand" else ecc
         bad = []
         self.ecc_failed = []
+        if progress:
+            progress(0, len(data))
         for w, count in self.windows(mem, start, start + len(data)):
             try:
                 sums = self.sums(mem, w, count)
@@ -1890,6 +1892,8 @@ class Radio:
                 off = w + i * SECTOR - start
                 if sum_ is not None and zlib.crc32(data[off:off + SECTOR]) != sum_[0]:
                     bad.append(w + i * SECTOR)
+            if progress:
+                progress(w + count * SECTOR - start, len(data))
         return bad
 
 

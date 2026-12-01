@@ -135,7 +135,7 @@ def open_port(dev):
     except ImportError:
         raise SerialError("pyserial is not installed (pip install pyserial, or use the rfoundry executable)")
     try:
-        s = serial.Serial(dev, BAUD, timeout=0.1)
+        s = serial.Serial(dev, BAUD, timeout=0.1, write_timeout=5)
     except (serial.SerialException, OSError) as e:
         raise SerialError("can't open %s: %s (close the CPS, qdmr and any terminal using it)" % (dev, e))
     try:    # an FTDI cable passes received bytes on after 1 ms, not 16 (Linux only)

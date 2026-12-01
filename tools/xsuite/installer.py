@@ -30,12 +30,50 @@ def _hash(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _backup_source(found, program, board, sf):
+    if found and found.get('mode') != 'boot-rom':
+        return found
+    # A RAM monitor has no application VERSION response. Identify an existing
+    # RadioFoundry installation from its checked native codec slot, rather than
+    # mistaking the monitor's entry route for the backed-up application format.
+    start, end = (address - board.rom_base for address in board.codec_slot)
+    slot = sf.tool('hrc7000_codec').parse_slot(program[start:end])
+    application = program[board.app_base - board.rom_base:start]
+    if slot and b'RadioFoundry\0' in application and sf.tool('stubtool').image_board_check(application, 'dm32') is None:
+        return {'mode': 'radiofoundry', 'board': 'dm32', 'detectedBy': 'verified-native-codec-slot'}
+    return {'mode': 'boot-rom'}
+
+
+class _CheckedPort:
+    """Check cooperative cancellation even while waiting for the radio to start."""
+    def __init__(self, port, progress):
+        object.__setattr__(self, '_port', port)
+        object.__setattr__(self, '_progress', progress)
+
+    def __getattr__(self, name):
+        return getattr(self._port, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._port, name, value)
+
+    def read(self, size):
+        if self._progress:
+            self._progress({})
+        return self._port.read(size)
+
+    def write(self, data):
+        if self._progress:
+            self._progress({})
+        return self._port.write(data)
+
+
 def _monitor(port, board, sf, progress):
+    _emit(progress, 'connecting', message='Checking the radio on ' + port + '.')
     found = sf.probe(port)
     if found and board.options_for_name(found.get('board', '')) is None:
         raise RuntimeError('The connected radio is not the expected DM-32UV')
     st = sf.tool('stubtool')
-    cable = sf.open_port(port)
+    cable = _CheckedPort(sf.open_port(port), progress)
     radio = st.Radio(cable, log=lambda message: _emit(progress, 'radio', message=str(message)))
     try:
         if found:
@@ -92,21 +130,59 @@ def backup(port, output_dir, progress=None):
         # Read-only memories after the RAM monitor starts. No flash erase/write occurs in this operation.
         files = {}
         for name, memory, size in [('program-memory.bin', 'progmem', 0x100000), ('data-memory.bin', 'q128', 0x1000000)]:
-            _emit(progress, 'backup', file=name, total=size)
+            _emit(progress, 'backup', file=name, done=0, total=size, message='Reading ' + name + '.')
             path = out / name
             with path.open('xb') as target:
                 radio.dump(target, memory, 0, size,
-                           progress=lambda done, total: _emit(progress, 'backup', file=name, done=done, total=total))
+                           progress=lambda done, total: _emit(progress, 'backup', file=name, done=done, total=total, message='Reading ' + name + '.'),
+                           verification_progress=lambda done, total: _emit(progress, 'verifying-backup', file=name, done=done, total=total, message='Verifying ' + name + ' against the radio.'))
             data = path.read_bytes()
             if len(data) != size:
                 raise RuntimeError('The radio backup was incomplete: ' + name)
+            if name == 'program-memory.bin':
+                program = data
             files[name] = dict(bytes=size, sha256=_hash(data))
         metadata = {'format': 'xsuite-radio-backup/1', 'board': 'dm32', 'files': files,
-                    'source': found or {'mode': 'boot-rom'}, 'complete': True}
+                    'source': _backup_source(found, program, board, sf), 'complete': True}
         (out / 'backup.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
         # Keep the read-only RAM monitor ready for the automatic conversion/install step.
         # Switching the radio off safely returns to its previous firmware.
         _emit(progress, 'backup-complete', bytes=0x1100000)
+        return metadata
+    finally:
+        cable.close()
+
+
+def recover_backup(port, directory, progress=None):
+    """Recover completion records only after all saved sectors match the attached radio."""
+    root = pathlib.Path(directory)
+    memories = [('program-memory.bin', 'progmem', 0x100000), ('data-memory.bin', 'q128', 0x1000000)]
+    files = {}
+    for name, memory, size in memories:
+        path = root / name
+        if not path.is_file() or path.stat().st_size != size:
+            raise RuntimeError('The saved ' + name + ' is incomplete. Keep these files and choose Back up radio to save a new backup from the connected radio.')
+        files[name] = path.read_bytes()
+    board, sf = _libraries()
+    radio, cable, found = _monitor(port, board, sf, progress)
+    try:
+        for name, memory, size in memories:
+            _emit(progress, 'verifying-backup', file=name, done=0, total=size, message='Checking saved ' + name + ' against the radio.')
+            data = files[name]
+            radio.check_id(memory)
+            for start in range(0, size, 16 * 4096):
+                count = min(16, (size - start) // 4096)
+                actual = radio.sums(memory, start, count)
+                expected = [zlib.crc32(data[a:a + 4096]) & 0xffffffff for a in range(start, start + count * 4096, 4096)]
+                if len(actual) != count or [value[0] for value in actual] != expected:
+                    raise RuntimeError('Saved ' + name + ' does not match the connected radio at 0x%X. Existing files are preserved. Select the original radio or choose Back up radio to save a new verified backup.' % start)
+                _emit(progress, 'verifying-backup', file=name, done=start + count * 4096, total=size, message='Checking saved ' + name + ' against the radio.')
+        metadata = {'format': 'xsuite-radio-backup/1', 'board': 'dm32',
+                    'files': {name: {'bytes': len(data), 'sha256': _hash(data)} for name, data in files.items()},
+                    'source': _backup_source(found, files['program-memory.bin'], board, sf), 'complete': True}
+        # No raw dump is changed, and cancellation is checked before committing completion.
+        _emit(progress, 'backup-complete', message='Both saved memories match the connected radio.', done=1, total=1)
+        (root / 'backup.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
         return metadata
     finally:
         cable.close()
@@ -124,6 +200,9 @@ def _verified_backup(directory):
         if len(value) != size or info.get('bytes') != size or _hash(value) != info.get('sha256'):
             raise RuntimeError('Radio backup validation failed: ' + name)
         data[name] = value
+    if metadata.get('source', {}).get('mode') == 'boot-rom':
+        board, sf = _libraries()
+        metadata = dict(metadata, source=_backup_source(metadata.get('source'), data['program-memory.bin'], board, sf))
     return metadata, data
 
 
