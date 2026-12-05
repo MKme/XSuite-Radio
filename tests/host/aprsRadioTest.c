@@ -23,6 +23,9 @@
 #include "fuzz.h"
 #include "ui/ui_svc_aprs.h"
 #include "ui/ui_svc.h"
+#if CONFIG_XSUITE
+#include "xsuite/xsuite.h"
+#endif
 
 static int failures;
 static int checks;
@@ -63,6 +66,35 @@ static int n_ev;
 bool ui_notify(const ui_event_t *ev) { last_ev = *ev; n_ev++; return true; }
 static char frames[8][AX25_TNC2_MAX];	// what went out, decoded from the tones
 static int nframes;
+
+#if CONFIG_XSUITE
+static struct {
+	char text[AX25_INFO_MAX + 1];
+	bool sent;
+} xsuite_completions[3];
+static size_t xsuite_completion_count;
+
+void xsuite_init(uint32_t now_ms) { (void)now_ms; }
+void xsuite_tick(uint32_t now_ms, uint32_t own_dmr, bool on_dmr, uint32_t channel_target, bool channel_private)
+{
+	(void)now_ms; (void)own_dmr; (void)on_dmr; (void)channel_target; (void)channel_private;
+}
+void xsuite_receive(uint8_t bearer, uint32_t src_dmr, uint32_t dst_dmr, bool group,
+		    const char *src_call, const char *dst_call, const uint8_t *text, size_t length)
+{
+	(void)bearer; (void)src_dmr; (void)dst_dmr; (void)group;
+	(void)src_call; (void)dst_call; (void)text; (void)length;
+}
+void xsuite_aprs_complete(const uint8_t *info, size_t length, bool sent)
+{
+	if (length < 4 || memcmp(info, ">X1.", 4) != 0) return;
+	CHECK(xsuite_completion_count < sizeof(xsuite_completions) / sizeof(xsuite_completions[0]));
+	if (xsuite_completion_count >= sizeof(xsuite_completions) / sizeof(xsuite_completions[0])) return;
+	memcpy(xsuite_completions[xsuite_completion_count].text, info, length);
+	xsuite_completions[xsuite_completion_count].text[length] = '\0';
+	xsuite_completions[xsuite_completion_count++].sent = sent;
+}
+#endif
 
 static void r_init(void) {}
 static void r_set_mode(radio_mode_t m) { (void)m; }
@@ -947,6 +979,84 @@ static void test_host_kiss_nmea(void)
 	CHECK(host_out_has("GQ1TST-7>" APRS_TOCALL ",TCPIP*:!/"));	// compressed, no messaging (no receive path)
 }
 
+// The transmit queue is one pool: a frame of near the longest kind and the longest of ours fit, two long ones don't
+static void test_queue_pool(void)
+{
+	reset();
+	aprs_set_test_call("Q1TST");
+	configure(0, false);
+	aprs_cfg_t c;
+	aprs_get_cfg(&c);
+	c.kiss = true;
+	aprs_set_cfg(&c, now);
+	char big[400], info[AX25_INFO_MAX + 1];
+	memset(info, 'x', AX25_INFO_MAX);
+	info[AX25_INFO_MAX] = 0;
+	snprintf(big, sizeof(big), "Q1TST>APRS,D1,D2,D3,D4,D5,D6,D7,D8:>%s", info + 2);	// a byte short: hdlc_dec's limit
+	ax25_frame_t f;
+	uint8_t frame[AX25_FRAME_MAX];
+	CHECK(ax25_from_tnc2(big, strlen(big), &f));
+	f.dst.h = true;
+	size_t n = ax25_encode(&f, frame, sizeof(frame));
+	CHECK(n == AX25_FRAME_MAX - 1u);
+	CHECK(aprs_host_frame(frame, n, now));
+	CHECK(!aprs_host_frame(frame, n, now));
+	// Behind it, the longest of ours: a message (67 characters and an ID) with a 3-hop path
+	const char *small = "Q1TST>APRS,WIDE1-1,WIDE2-2,WIDE3-3::Q1ABC-15 :"
+			    "0123456789012345678901234567890123456789012345678901234567890123456{12345";
+	CHECK(ax25_from_tnc2(small, strlen(small), &f));
+	f.dst.h = true;
+	size_t m = ax25_encode(&f, frame, sizeof(frame));
+	CHECK(m == 121u);
+	CHECK(aprs_host_frame(frame, m, now));
+	nframes = 0;
+	for (int i = 0; i < 3 && nframes < 2; i++) {
+		CHECK(wait_start(hw.starts + 1, 15000));
+		wait_idle();
+	}
+	CHECK(nframes == 2 && strcmp(frames[0], big) == 0 && strcmp(frames[1], small) == 0);
+}
+
+#if CONFIG_XSUITE
+static void test_xsuite_queue_completion(void)
+{
+	reset();
+	aprs_set_test_call("Q1TST");
+	configure(0, false);
+	xsuite_completion_count = 0;
+	aprs_rf_job_t job;
+	CHECK(aprs_send_packet(NULL, "X1.short"));
+	CHECK(aprs_send_packet(NULL, "X1.longer-frame"));
+	CHECK(aprs_rf_take(&job, now));
+	aprs_rf_done(APRS_RF_SENT, now);
+	CHECK(xsuite_completion_count == 2);
+	CHECK(xsuite_completions[0].sent && strcmp(xsuite_completions[0].text, ">X1.short") == 0);
+	CHECK(xsuite_completions[1].sent && strcmp(xsuite_completions[1].text, ">X1.longer-frame") == 0);
+
+	xsuite_completion_count = 0;
+	CHECK(aprs_send_packet(NULL, "X1.short"));
+	CHECK(aprs_send_packet(NULL, "X1.longer-frame"));
+	for (int attempt = 0; attempt < 2; attempt++) {
+		now += 10000;
+		CHECK(aprs_rf_take(&job, now));
+		aprs_rf_done(APRS_RF_BUSY, now);
+		CHECK(xsuite_completion_count == 0);
+	}
+	now += 10000;
+	CHECK(aprs_rf_take(&job, now));
+	CHECK(aprs_send_packet(NULL, "X1.queued-after-take"));
+	aprs_rf_done(APRS_RF_BUSY, now);
+	CHECK(xsuite_completion_count == 2);
+	CHECK(!xsuite_completions[0].sent && strcmp(xsuite_completions[0].text, ">X1.short") == 0);
+	CHECK(!xsuite_completions[1].sent && strcmp(xsuite_completions[1].text, ">X1.longer-frame") == 0);
+	now += 10000;
+	CHECK(aprs_rf_take(&job, now));
+	aprs_rf_done(APRS_RF_SENT, now);
+	CHECK(xsuite_completion_count == 3);
+	CHECK(xsuite_completions[2].sent && strcmp(xsuite_completions[2].text, ">X1.queued-after-take") == 0);
+}
+#endif
+
 // The last try's ack wait ends while the frequency is blocked: the message is over, not pending forever
 static void test_message_ends_blocked(void)
 {
@@ -1192,6 +1302,104 @@ static void test_stations_digi_igate(void)
 #endif
 
 #if CONFIG_APRS_RX
+// A frame the transmit queue has no room for is counted (aprs.txq_dropped): here a digipeat behind a host frame of
+// near the longest kind. Dedup has marked it seen, so its repeat in the window is dropped without a try (aprs.md 6)
+static void test_queue_refused_counted(void)
+{
+	reset();
+	aprs_set_test_call("Q1TST");
+	configure(0, false);
+	aprs_cfg_t c;
+	aprs_get_cfg(&c);
+	c.digi = 1;		// fill-in
+	c.kiss = true;
+	aprs_set_cfg(&c, now);
+	char big[400], info[AX25_INFO_MAX + 1];
+	memset(info, 'x', AX25_INFO_MAX);
+	info[AX25_INFO_MAX] = 0;
+	snprintf(big, sizeof(big), "Q1TST>APRS,D1,D2,D3,D4,D5,D6,D7,D8:>%s", info + 2);
+	ax25_frame_t f;
+	uint8_t frame[AX25_FRAME_MAX];
+	CHECK(ax25_from_tnc2(big, strlen(big), &f));
+	f.dst.h = true;
+	size_t n = ax25_encode(&f, frame, sizeof(frame));
+	CHECK(aprs_host_frame(frame, n, now));
+	aprs_view_t v0, v1;
+	aprs_get_view(&v0);
+	char heard[300];
+	snprintf(heard, sizeof(heard), "Q1ABC-9>APZTST,WIDE1-1:=4903.50N/07201.75W>%.130s", info);	// 187 B digipeated
+	rx_line(heard);
+	aprs_get_view(&v1);
+	CHECK(v1.txq_dropped == v0.txq_dropped + 1u && v1.digi_sent == v0.digi_sent);
+	rx_line(heard);
+	aprs_get_view(&v1);
+	CHECK(v1.txq_dropped == v0.txq_dropped + 1u && v1.digi_sent == v0.digi_sent);
+	CHECK(wait_start(1, 15000));
+	wait_idle();
+	CHECK(nframes == 1 && strcmp(frames[0], big) == 0);
+	aprs_get_view(&v1);
+	CHECK(v1.txq_dropped == v0.txq_dropped + 1u);
+}
+
+// The output ring holds plain frames: the serial port gets them KISS-escaped a byte at a time, net.c whole; a frame
+// the serial port had begun is lost to the other, never passed on in part
+static void test_host_output_framing(void)
+{
+	reset();
+	aprs_set_test_call("Q1TST");
+	configure(0, false);
+	aprs_cfg_t c;
+	aprs_get_cfg(&c);
+	c.kiss = true;
+	aprs_set_cfg(&c, now);
+	host_out_has("");
+	const char *line = "Q1ABC-9>APZTST:>a\xC0" "b\xDB" "c";
+	ax25_frame_t f;
+	uint8_t want[1 + AX25_FRAME_MAX], got[KISS_FRAME_MAX];
+	CHECK(ax25_from_tnc2(line, strlen(line), &f));
+	f.dst.h = true;
+	want[0] = KISS_CMD_DATA;
+	size_t wn = 1u + ax25_encode(&f, want + 1, sizeof(want) - 1u);
+	// Serial, one byte per read: the same frame back from a decoder, FEND and FESC escaped
+	rx_line(line);
+	static kiss_dec_t k;
+	kiss_dec_init(&k);
+	size_t n = 0, wire = 0;
+	uint8_t b;
+	while (n == 0 && aprs_host_output(&b, 1) == 1) {
+		wire++;
+		n = kiss_dec_byte(&k, b);
+	}
+	CHECK(n == wn && memcmp(k.buf, want, wn) == 0 && wire == wn + 4u);	// two FENDs, two escapes
+	CHECK(aprs_host_output(&b, 1) == 0);
+	// Whole frames
+	rx_line(line);
+	rx_line(line);
+	CHECK(aprs_host_frame_take(got, sizeof(got)) == wn && memcmp(got, want, wn) == 0);
+	CHECK(aprs_host_frame_take(got, sizeof(got)) == wn && aprs_host_frame_take(got, sizeof(got)) == 0);
+	// The serial port begins one, then net.c takes: the serial host gets that frame whole, net.c the next. Up to the
+	// closing FEND, and on an escape's second byte, net.c waits
+	rx_line(line);
+	rx_line(line);
+	kiss_dec_init(&k);
+	n = 0;
+	bool waited = true;
+	while (n == 0 && aprs_host_output(&b, 1) == 1) {
+		n = kiss_dec_byte(&k, b);
+		waited = waited && (n != 0 || aprs_host_frame_take(got, sizeof(got)) == 0);
+	}
+	CHECK(waited && n == wn && memcmp(k.buf, want, wn) == 0);
+	CHECK(aprs_host_frame_take(got, sizeof(got)) == wn && memcmp(got, want, wn) == 0);
+	CHECK(aprs_host_frame_take(got, sizeof(got)) == 0 && aprs_host_output(&b, 1) == 0);
+	// A frame longer than the caller's buffer is dropped and counted
+	aprs_view_t v0, v1;
+	aprs_get_view(&v0);
+	rx_line(line);
+	CHECK(aprs_host_frame_take(got, wn - 1u) == 0);
+	aprs_get_view(&v1);
+	CHECK(v1.host_dropped == v0.host_dropped + 1u);
+}
+
 static unsigned station_locks, station_unlocks;
 static bool station_locked;
 
@@ -2194,6 +2402,19 @@ static void test_rx_board_only(void)
 	aprs_set_cfg(&c, now);
 	run(200);
 	CHECK(aprs_rx_listening() && brx.starts == 5);
+	// A receive rate over the build's AFSK_RATE_MAX: the demodulator refuses, counted and tried again a second later
+	c.rx_on = false;
+	aprs_set_cfg(&c, now);
+	run(200);
+	fake_afsk.rx_rate_hz = AFSK_RATE_MAX + AFSK_BAUD;
+	brx.starts = 0;
+	aprs_rx_stats(&rs);
+	uint32_t fails = rs.start_fails;
+	c.rx_on = true;
+	aprs_set_cfg(&c, now);
+	run(2500);
+	aprs_rx_stats(&rs);
+	CHECK(!aprs_rx_listening() && brx.starts == 0 && rs.start_fails >= fails + 2u && rs.start_fails <= fails + 4u);
 	fake_afsk = saved;
 }
 #endif
@@ -2260,6 +2481,46 @@ static void test_msg_poll(void)
 }
 #endif
 
+// The serial port and KISS over TCP share one decoder: the source mid-frame keeps it, the other's bytes are dropped,
+// and a source taking it over never passes on part of a frame. TXDELAY frames: decoded, then ignored
+static void test_kiss_shared_decoder(void)
+{
+	static const uint8_t head[] = { KISS_FEND, KISS_CMD_TXDELAY, 5 };
+	static const uint8_t tail[] = { 6, KISS_FEND };
+	static const uint8_t whole[] = { KISS_FEND, KISS_CMD_TXDELAY, 7, KISS_FEND };
+	static const uint8_t cut[] = { 8, 9, KISS_FEND, KISS_CMD_TXDELAY, 7, KISS_FEND };
+	uint32_t t = 500000u;
+	uint32_t c0 = aprs_host_kiss_contended();
+	aprs_host_kiss_end(APRS_KISS_SERIAL);
+	aprs_host_kiss_end(APRS_KISS_TCP);
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_TCP, head, sizeof(head), t) == 0);
+	CHECK(!aprs_host_in_frame());	// TCP's frame doesn't hold the serial port
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_SERIAL, whole, sizeof(whole), t + 10u) == 0);
+	CHECK(aprs_host_kiss_contended() == c0 + sizeof(whole));
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_TCP, tail, sizeof(tail), t + 20u) == 1);
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_SERIAL, whole, sizeof(whole), t + 30u) == 1);
+	// The serial port mid-frame, then silent: TCP waits, then takes over after APRS_KISS_STALE_MS
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_SERIAL, head, sizeof(head), t + 40u) == 0 && aprs_host_in_frame());
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_TCP, whole, sizeof(whole), t + 50u) == 0);
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_TCP, whole, sizeof(whole), t + 40u + APRS_KISS_STALE_MS) == 1);
+	// The serial port's rest after losing it: its tail is no frame; the next whole one is
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_SERIAL, cut, sizeof(cut), t + 60u + APRS_KISS_STALE_MS) == 1);
+	// A TCP client gone mid-frame: its half frame doesn't block the serial port
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_TCP, head, sizeof(head), t + 3000u) == 0);
+	aprs_host_kiss_end(APRS_KISS_TCP);
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_SERIAL, whole, sizeof(whole), t + 3010u) == 1);
+	// The serial port mid-frame while TCP holds the decoder: still in its frame for the host link, and a '$' inside
+	// starts no NMEA line (which would hold the port past the closing FEND)
+	static const uint8_t ser_head[] = { KISS_FEND, KISS_CMD_DATA, '$', 'G' };
+	static const uint8_t ser_tail[] = { 'P', KISS_FEND };
+	CHECK(aprs_host_kiss_bytes(APRS_KISS_TCP, head, sizeof(head), t + 4000u) == 0);
+	aprs_host_feed(ser_head, sizeof(ser_head), t + 4010u);
+	CHECK(aprs_host_in_frame());
+	aprs_host_feed(ser_tail, sizeof(ser_tail), t + 4020u);
+	CHECK(!aprs_host_in_frame());
+	aprs_host_kiss_end(APRS_KISS_TCP);
+}
+
 int main(void)
 {
 	test_defaults();
@@ -2280,6 +2541,11 @@ int main(void)
 	test_tx_power();
 	test_tx_power_own();
 	test_host_kiss_nmea();
+	test_kiss_shared_decoder();
+	test_queue_pool();
+#if CONFIG_XSUITE
+	test_xsuite_queue_completion();
+#endif
 	test_messages();
 	test_message_ends_blocked();
 	test_third_party_messages();
@@ -2304,6 +2570,8 @@ int main(void)
 	test_rf_failures();
 #if CONFIG_APRS_RX
 	test_stations_digi_igate();
+	test_queue_refused_counted();
+	test_host_output_framing();
 	test_rx_stream();
 	test_rx_release_on_retune();
 	test_mute();
