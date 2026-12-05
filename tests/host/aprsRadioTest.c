@@ -23,9 +23,6 @@
 #include "fuzz.h"
 #include "ui/ui_svc_aprs.h"
 #include "ui/ui_svc.h"
-#if CONFIG_XSUITE
-#include "xsuite/xsuite.h"
-#endif
 
 static int failures;
 static int checks;
@@ -66,35 +63,6 @@ static int n_ev;
 bool ui_notify(const ui_event_t *ev) { last_ev = *ev; n_ev++; return true; }
 static char frames[8][AX25_TNC2_MAX];	// what went out, decoded from the tones
 static int nframes;
-
-#if CONFIG_XSUITE
-static struct {
-	char text[AX25_INFO_MAX + 1];
-	bool sent;
-} xsuite_completions[3];
-static size_t xsuite_completion_count;
-
-void xsuite_init(uint32_t now_ms) { (void)now_ms; }
-void xsuite_tick(uint32_t now_ms, uint32_t own_dmr, bool on_dmr, uint32_t channel_target, bool channel_private)
-{
-	(void)now_ms; (void)own_dmr; (void)on_dmr; (void)channel_target; (void)channel_private;
-}
-void xsuite_receive(uint8_t bearer, uint32_t src_dmr, uint32_t dst_dmr, bool group,
-		    const char *src_call, const char *dst_call, const uint8_t *text, size_t length)
-{
-	(void)bearer; (void)src_dmr; (void)dst_dmr; (void)group;
-	(void)src_call; (void)dst_call; (void)text; (void)length;
-}
-void xsuite_aprs_complete(const uint8_t *info, size_t length, bool sent)
-{
-	if (length < 4 || memcmp(info, ">X1.", 4) != 0) return;
-	CHECK(xsuite_completion_count < sizeof(xsuite_completions) / sizeof(xsuite_completions[0]));
-	if (xsuite_completion_count >= sizeof(xsuite_completions) / sizeof(xsuite_completions[0])) return;
-	memcpy(xsuite_completions[xsuite_completion_count].text, info, length);
-	xsuite_completions[xsuite_completion_count].text[length] = '\0';
-	xsuite_completions[xsuite_completion_count++].sent = sent;
-}
-#endif
 
 static void r_init(void) {}
 static void r_set_mode(radio_mode_t m) { (void)m; }
@@ -1016,46 +984,6 @@ static void test_queue_pool(void)
 	}
 	CHECK(nframes == 2 && strcmp(frames[0], big) == 0 && strcmp(frames[1], small) == 0);
 }
-
-#if CONFIG_XSUITE
-static void test_xsuite_queue_completion(void)
-{
-	reset();
-	aprs_set_test_call("Q1TST");
-	configure(0, false);
-	xsuite_completion_count = 0;
-	aprs_rf_job_t job;
-	CHECK(aprs_send_packet(NULL, "X1.short"));
-	CHECK(aprs_send_packet(NULL, "X1.longer-frame"));
-	CHECK(aprs_rf_take(&job, now));
-	aprs_rf_done(APRS_RF_SENT, now);
-	CHECK(xsuite_completion_count == 2);
-	CHECK(xsuite_completions[0].sent && strcmp(xsuite_completions[0].text, ">X1.short") == 0);
-	CHECK(xsuite_completions[1].sent && strcmp(xsuite_completions[1].text, ">X1.longer-frame") == 0);
-
-	xsuite_completion_count = 0;
-	CHECK(aprs_send_packet(NULL, "X1.short"));
-	CHECK(aprs_send_packet(NULL, "X1.longer-frame"));
-	for (int attempt = 0; attempt < 2; attempt++) {
-		now += 10000;
-		CHECK(aprs_rf_take(&job, now));
-		aprs_rf_done(APRS_RF_BUSY, now);
-		CHECK(xsuite_completion_count == 0);
-	}
-	now += 10000;
-	CHECK(aprs_rf_take(&job, now));
-	CHECK(aprs_send_packet(NULL, "X1.queued-after-take"));
-	aprs_rf_done(APRS_RF_BUSY, now);
-	CHECK(xsuite_completion_count == 2);
-	CHECK(!xsuite_completions[0].sent && strcmp(xsuite_completions[0].text, ">X1.short") == 0);
-	CHECK(!xsuite_completions[1].sent && strcmp(xsuite_completions[1].text, ">X1.longer-frame") == 0);
-	now += 10000;
-	CHECK(aprs_rf_take(&job, now));
-	aprs_rf_done(APRS_RF_SENT, now);
-	CHECK(xsuite_completion_count == 3);
-	CHECK(xsuite_completions[2].sent && strcmp(xsuite_completions[2].text, ">X1.queued-after-take") == 0);
-}
-#endif
 
 // The last try's ack wait ends while the frequency is blocked: the message is over, not pending forever
 static void test_message_ends_blocked(void)
@@ -2543,9 +2471,6 @@ int main(void)
 	test_host_kiss_nmea();
 	test_kiss_shared_decoder();
 	test_queue_pool();
-#if CONFIG_XSUITE
-	test_xsuite_queue_completion();
-#endif
 	test_messages();
 	test_message_ends_blocked();
 	test_third_party_messages();

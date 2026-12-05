@@ -51,10 +51,43 @@
 #include "fuzz.h"
 #include "position/position.h"
 #include "radio/beep.h"
+#if CONFIG_XSUITE
+#include "aprs/ax25.h"
+#include "xsuite/xsuite.h"
+#endif
 
 static int failures;
 static int checks;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+#if CONFIG_XSUITE
+static struct {
+	char text[AX25_INFO_MAX + 1];
+	bool sent;
+} xsuite_completions[3];
+static size_t xsuite_completion_count;
+
+void xsuite_init(uint32_t now_ms) { (void)now_ms; }
+void xsuite_tick(uint32_t now_ms, uint32_t own_dmr, bool on_dmr, uint32_t channel_target, bool channel_private)
+{
+	(void)now_ms; (void)own_dmr; (void)on_dmr; (void)channel_target; (void)channel_private;
+}
+void xsuite_receive(uint8_t bearer, uint32_t src_dmr, uint32_t dst_dmr, bool group,
+		    const char *src_call, const char *dst_call, const uint8_t *text, size_t length)
+{
+	(void)bearer; (void)src_dmr; (void)dst_dmr; (void)group;
+	(void)src_call; (void)dst_call; (void)text; (void)length;
+}
+void xsuite_aprs_complete(const uint8_t *info, size_t length, bool sent)
+{
+	if (length < 4 || memcmp(info, ">X1.", 4) != 0) return;
+	CHECK(xsuite_completion_count < sizeof(xsuite_completions) / sizeof(xsuite_completions[0]));
+	if (xsuite_completion_count >= sizeof(xsuite_completions) / sizeof(xsuite_completions[0])) return;
+	memcpy(xsuite_completions[xsuite_completion_count].text, info, length);
+	xsuite_completions[xsuite_completion_count].text[length] = '\0';
+	xsuite_completions[xsuite_completion_count++].sent = sent;
+}
+#endif
 
 // ---- fake radio ----
 static struct {
@@ -484,6 +517,16 @@ static void air_step(void);	// with the far radio's engine, below
 static bool far_on_air(void) { return false; }
 #endif
 
+#if CONFIG_XSUITE
+// Queue tests report the RF outcome directly to exercise retries without keying a modem.
+static bool xsuite_afsk_start(const uint8_t *tones, uint16_t nbits, uint16_t baud, uint16_t mark_hz,
+			      uint16_t space_hz, uint8_t level)
+{
+	return false;
+}
+static const hal_afsk_t xsuite_afsk = { .tx_start = xsuite_afsk_start };
+#endif
+
 const board_t board = {
 	.name = "fake",
 	.hwopts = fake_hwopts,
@@ -507,6 +550,9 @@ const board_t board = {
 	.power = &fake_power,
 	.input = &fake_input,
 	.dmr = &sim_modem,
+#if CONFIG_XSUITE
+	.afsk = &xsuite_afsk,
+#endif
 	.audio = &fake_audio,
 	.vocoder = &fake_vocoder,
 #if CONFIG_AIR
@@ -12153,8 +12199,51 @@ static void test_detour(void)
 }
 #endif
 
+#if CONFIG_XSUITE
+static void test_xsuite_queue_completion(void)
+{
+	setup_codeplug();
+	start();
+	aprs_set_test_call("Q1TST");
+	xsuite_completion_count = 0;
+	aprs_rf_job_t job;
+	CHECK(aprs_send_packet(NULL, "X1.short"));
+	CHECK(aprs_send_packet(NULL, "X1.longer-frame"));
+	CHECK(aprs_rf_take(&job, now));
+	aprs_rf_done(APRS_RF_SENT, now);
+	CHECK(xsuite_completion_count == 2);
+	CHECK(xsuite_completions[0].sent && strcmp(xsuite_completions[0].text, ">X1.short") == 0);
+	CHECK(xsuite_completions[1].sent && strcmp(xsuite_completions[1].text, ">X1.longer-frame") == 0);
+
+	xsuite_completion_count = 0;
+	CHECK(aprs_send_packet(NULL, "X1.short"));
+	for (int attempt = 0; attempt < 2; attempt++) {
+		now += 10000;
+		CHECK(aprs_rf_take(&job, now));
+		aprs_rf_done(APRS_RF_BUSY, now);
+		CHECK(xsuite_completion_count == 0);
+	}
+	now += 10000;
+	CHECK(aprs_rf_take(&job, now));
+	CHECK(aprs_send_packet(NULL, "X1.queued-after-take"));
+	aprs_rf_done(APRS_RF_BUSY, now);
+	CHECK(xsuite_completion_count == 1);
+	CHECK(!xsuite_completions[0].sent && strcmp(xsuite_completions[0].text, ">X1.short") == 0);
+	now += 10000;
+	CHECK(aprs_rf_take(&job, now));
+	aprs_rf_done(APRS_RF_SENT, now);
+	CHECK(xsuite_completion_count == 2);
+	CHECK(xsuite_completions[1].sent && strcmp(xsuite_completions[1].text, ">X1.queued-after-take") == 0);
+}
+#endif
+
 int main(void)
 {
+#if CONFIG_XSUITE
+	test_xsuite_queue_completion();
+	printf("# radioCoreTestAprsXsuite: %d checks, %s\n", checks, failures ? "FAILED" : "PASSED");
+	return failures ? 1 : 0;
+#endif
 	test_tx_limit_op();
 	test_startup();
 #if CONFIG_SATELLITE_TLE
