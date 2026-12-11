@@ -11,6 +11,14 @@ X Suite Radio is based on [RadioFoundry](https://github.com/RadioFoundry/RadioFo
 It sends native XTOC reports through the existing APRS/AX.25 and DMR data services. XTOC and XCOM match the radio's
 normal callsign/SSID or DMR source ID to the saved Team roster. The firmware stores radio settings, not a second roster.
 
+### ATAK over the DM-32UV programming cable
+
+The Android takRF plug-in supplies ATAK's DMR transport. The DM-32UV X Suite preset supplies serial PPP, the DMR IP gateway and radio status/control. Ordinary ETSI IP or TMS texts reach GeoChat. A volunteer's LRRP position supplies the map location.
+
+**X1 to USB GeoChat** on the receiving radio translates a complete private handset X1 clear SOS, medical, all-clear or resource report into ETSI IP text for the attached client. The USB datagram preserves the sender and recipient. The radio retains the original X1 in its inbox and native application feed. The saved option defaults off. Group recipients and longer notes can use the sending handset's **Send ATAK text** action.
+
+The handset accepts addressed takRF spot and waypoint events on UDP 4190. For phone-free receivers, turn off **Compact messages** in takRF to use gzip/protobuf. It checks the packet sequence, sender, destination, coordinate range and gzip checksum before offering a meeting point. A new point requires operator selection to replace active navigation. Distance and bearing use the handset's fresh GPS position. The inflater is adapted from the locally bundled miniz tinfl implementation under its [MIT notice](LICENSES/miniz.txt).
+
 The maintained default branch in [MKme/XSuite-Radio](https://github.com/MKme/XSuite-Radio) is `codex/xsuite-radio`.
 The `origin` remote identifies this fork and `upstream` identifies RadioFoundry. Both histories remain available; validation runs locally. Keep the upstream copyright, LICENSE, AUTHORS,
 CONTRIBUTORS and third-party notices with source and firmware distributions. The radio's proprietary voice codec

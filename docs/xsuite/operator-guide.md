@@ -200,6 +200,47 @@ The connection is saved. The application restores it and reconnects when the rad
 
 An existing KISS TNC or suitable FM radio/audio interface can also receive APRS. Use the corresponding normal **Digi Modes → APRS** connection. The same Team assignments apply to supported decoded positions and structured reports arriving through those paths.
 
+### Connect a DM-32UV to ATAK
+
+On the coordinator's Android device, use a matching pair of ATAK-CIV and takRF versions. The takRF 0.9.0 release targets ATAK-CIV 5.6.0. Connect the powered DM-32UV to its USB-serial programming cable and plug the cable into the phone through a USB OTG adapter. Grant takRF access to the USB device when Android asks. Open takRF in ATAK. It reads the radio ID, channel and talkgroup over the cable.
+
+Use a separate DMR ID for each radio and select matching channel, color code and timeslot settings. To use the connected radio's GPS for the phone, turn on GPS on the radio and select **takRF radio GPS** in ATAK's **Location Input Manager**. That selects the coordinator's location source. A volunteer's location comes from the volunteer's own radio.
+
+### Text a volunteer and see their position
+
+1. On the volunteer's handset, use **Settings → Connections → Message format → ETSI IP** or **TMS**. Select the coordinator's private DMR contact, open its actions and choose **Message**. Send a short identifying text. On the phone it opens a private GeoChat associated with the sender's DMR ID.
+2. Reply in the same GeoChat. On the volunteer's DM-32UV, press **OK → 2 (Messages)** and open the reply. Choose **Reply “OK”** or **Reply “On my way”**. To write a longer reply, press **#**, choose **Message** and then **Write...**.
+3. For a live map position, enable GPS on the volunteer radio, obtain a fix and enable **Settings → Location → Answer GPS requests**. In takRF, **Ask quiet stations for position** can request a fix from a station it has heard. A received LRRP location report supplies the volunteer's map marker and contact. A text can arrive before the first location report.
+
+When both people have ATAK and takRF, share a point from the map or send a private or group GeoChat through the connected radios. An ordinary DMR contact receives private texts. takRF documents its supported versions, radios and connection settings in its [DMR guide](https://takrf.com/dmr/) and [radio interface guide](https://takrf.com/radio-interfacing/).
+
+### Send an SOS or supply request to GeoChat
+
+If the volunteer already uses X Suite reports, turn on **Tools → X Suite → X1 to USB GeoChat** once on the coordinator's cable-connected radio. Set the volunteer's DMR reporting destination to the coordinator's private DMR ID. A normal short press on **Request water**, **SOS - send** or **All clear - send** now reaches takRF as readable GeoChat. The coordinator's handset keeps the original X1 report. Turn the setting off on that radio to receive the original packet text over USB again.
+
+![DM-32UV firmware simulator with X1 to USB GeoChat enabled on the coordinator radio](images/dm32-atak-usb-chat.png)
+
+*Enable report translation on the radio plugged into the phone. It remembers the selection after restart.*
+
+In **Tools → X Suite**, highlight **Request water** and hold **OK**. Set the quantity, priority and any note. Check **DMR recipient** and select the coordinator's private contact or the agreed talkgroup. Choose **Send ATAK text**. The coordinator receives a readable GeoChat with the request, quantity, priority and the handset's coordinates when it has a GPS fix. If the radio is busy, let the current transmission finish and choose **Send ATAK text** again. The editor keeps the draft.
+
+![DM-32UV firmware simulator with Request water, quantity two, a private recipient and Send ATAK text selected](images/dm32-atak-request.png)
+
+*The handset simulator shows a request for two units of water. The selected destination is private DMR contact 10001.*
+
+For distress, hold **OK** on **SOS - send**, check the recipient and choose **Send ATAK text**. Use the same procedure with **All clear - send** to update the recipient. These actions send messages to GeoChat. Ask for a reply to confirm someone saw them. A short press of **OK** sends the structured X Suite report to XTOC/XCOM and controls its persistent SOS status.
+
+### Navigate to a meeting point shared from ATAK
+
+1. On the coordinator's phone, open takRF settings. Under **Compact encoding**, turn **Compact messages** off. Use the default takRF data port, **4190**. On the ATAK map, name a spot such as *Shelter entrance*, then share it over takRF on the volunteer radio's selected talkgroup.
+2. On the handset, open **Tools → X Suite → ATAK meeting point**. Choose **Show latest point** to see the name, sending radio ID and coordinates. If the screen is waiting for a point, check the talkgroup and encoding, share the spot again, then choose **Show latest point**.
+3. Select **Navigate to point**. With a fresh handset GPS fix, the screen shows the straight-line distance, compass direction and bearing in degrees. If the radio asks for a fix, enable GPS and move where the handset can see the sky. Navigation resumes as soon as a fresh fix is available.
+4. Another point can arrive while you are walking. Choose **Show latest point** to preview it and **Navigate to point** to accept it. Choose **Stop navigation** when finished. The handset keeps the meeting point for the current power session.
+
+![DM-32UV firmware simulator displaying the Shelter entrance waypoint and the distance and bearing from a simulated GPS fix](images/dm32-atak-navigate.png)
+
+*In the handset simulator, Shelter entrance is approximately 330 metres north of the volunteer.*
+
 ## Enable automatic check-ins
 
 On the field radio, open **Tools → X Suite**. **Automatic check-ins** starts off so you can establish the intended radio channel before enabling reporting. Its saved default **Report interval** is five minutes.
